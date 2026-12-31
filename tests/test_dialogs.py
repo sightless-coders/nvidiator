@@ -76,8 +76,15 @@ check("fixed validation closes it", v._destroyed, True)
 check("settings dialog class present", callable(SettingsDialog), True)
 check("settings panel class present", callable(SettingsPanel), True)
 check("category list for add-on panels", isinstance(NVDASettingsDialog.categoryClasses, list), True)
+# NVDA's own panels live in this list too, so its length is not ours to pin: it was three when
+# this line was written and five once Document Formatting, Object Presentation and Audio were
+# added, which failed the check while the append it was meant to test still worked. What matters
+# is that an add-on's panel goes in, so the count is taken here and the difference is checked.
+panelsBefore = len(NVDASettingsDialog.categoryClasses)
 NVDASettingsDialog.categoryClasses.append(SettingsPanel)
-check("panel appended", len(NVDASettingsDialog.categoryClasses), 3)  # AdvancedPanel and MouseSettingsPanel are NVDA's own and live here too
+check("panel appended", len(NVDASettingsDialog.categoryClasses), panelsBefore + 1)
+check("and it is the add-on's panel that went in",
+	NVDASettingsDialog.categoryClasses[-1], SettingsPanel)
 del NVDASettingsDialog.categoryClasses[:]
 
 class MyPanel(SettingsPanel):
