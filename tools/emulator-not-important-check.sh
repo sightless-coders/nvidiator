@@ -28,7 +28,7 @@ HIDDEN="probe not important text"
 
 fails=0
 ok() { echo "PASS $*"; }
-no() { echo "FAIL $*"; fails=$((fails + 1)); }
+no() { echo "::error::FAIL $*"; echo "FAIL $*"; fails=$((fails + 1)); }
 adbq() { timeout --kill-after=10 "$ADB_TIMEOUT" adb "$@"; }
 
 adbq wait-for-device || { echo "::error::no device"; exit 1; }
@@ -69,7 +69,7 @@ adbq shell settings put secure enabled_accessibility_services "$SELF" >/dev/null
 adbq shell settings put secure accessibility_enabled 1 >/dev/null 2>&1
 i=0
 CONNECTED=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 90 ]; do
 	if adbq logcat -d 2>/dev/null | grep -q 'core: accessibility service connected'; then
 		CONNECTED=1
 		break
