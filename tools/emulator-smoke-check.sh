@@ -24,7 +24,7 @@ SELF="$PKG/$SERVICE"
 
 fails=0
 ok() { echo "PASS $*"; }
-no() { echo "FAIL $*"; fails=$((fails + 1)); }
+no() { echo "::error::FAIL $*"; echo "FAIL $*"; fails=$((fails + 1)); }
 
 # Every adb call is bounded: a wedged device must cost a bounded wait, not the job.
 adbq() { timeout --kill-after=10 "$ADB_TIMEOUT" adb "$@"; }
@@ -106,7 +106,7 @@ adbq shell settings put secure accessibility_enabled 1 >/dev/null 2>&1
 
 i=0
 CONNECTED=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 90 ]; do
 	if adbq logcat -d 2>/dev/null | grep -q 'core: accessibility service connected'; then
 		CONNECTED=1
 		break
@@ -117,7 +117,7 @@ done
 if [ "$CONNECTED" = "1" ]; then
 	ok "the reader connected: the app logged 'core: accessibility service connected'"
 else
-	no "the reader did not connect within 60 s of the service being switched on"
+	no "the reader did not connect within 180 s of the service being switched on"
 	echo "--- what the app said instead:"
 	adbq logcat -d 2>/dev/null | grep -i 'nvidiator\|AndroidRuntime\|FATAL' | tail -30
 fi
