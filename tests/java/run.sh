@@ -40,6 +40,7 @@ java "$HERE/Compile.java" "$OUT" \
 	"$SRC/ReportText.java" \
 	"$SRC/FlowLogic.java" \
 	"$SRC/SayAllLimit.java" \
+	"$SRC/SayAllHead.java" \
 	"$SRC/Fingers.java" \
 	"$SRC/StopLogic.java" \
 	"$SRC/WebRole.java" \

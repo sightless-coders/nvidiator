@@ -167,6 +167,29 @@ public class DecisionTests {
 				LaunchGate.stampsRun(UpdateAnswer.ERROR), false);
 	}
 
+	static void sayAllHead() {
+		// The reading speaks its first word from a small head described up front, and describes the
+		// rest while it runs. The case that must not change is the ordinary one: a screen with three
+		// stops or fewer is described in full before it speaks, exactly as it was before the fix, so
+		// nothing about a short screen waits on the deferral.
+		check("an empty reading describes nothing", SayAllHead.first(0), 0);
+		check("a negative size describes nothing", SayAllHead.first(-4), 0);
+		check("one stop is described up front", SayAllHead.first(1), 1);
+		check("three stops are described up front", SayAllHead.first(3), 3);
+		check("four stops describe three up front", SayAllHead.first(4), 3);
+		check("a long page still describes three up front", SayAllHead.first(500), 3);
+
+		// The ordinary screen is the case Arvin named: it must not be deferred at all.
+		check("an ordinary screen is not deferred", SayAllHead.defers(3), false);
+		check("a long page is deferred", SayAllHead.defers(4), true);
+
+		// A guard against the two ways this could quietly regress: describing everything up front
+		// (the long silence coming back) or describing nothing up front (the reading starting with
+		// no words at all). Both would still pass every check above if the constant moved, so the
+		// constant itself is pinned to something small and non-zero.
+		check("the head is small and not zero", SayAllHead.HEAD > 0 && SayAllHead.HEAD <= 5, true);
+	}
+
 	private static void sayAllLimit() {
 		// New-code test: say all scrolled a page that loads more as it scrolls and had no stopping
 		// point at all (issue #21). The rule is the app's own 500, the number of lines the speech
@@ -310,6 +333,7 @@ public class DecisionTests {
 		cellPosition();
 		historyTrim();
 		sayAllLimit();
+		sayAllHead();
 		pendingSpeech();
 		directBootVoice();
 		coreMode();
