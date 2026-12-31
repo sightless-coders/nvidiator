@@ -100,24 +100,32 @@ else
 	no "the app's accessibility service is not declared in the installed package"
 fi
 
-adbq logcat -c >/dev/null 2>&1 || true
 adbq shell settings put secure enabled_accessibility_services "$SELF" >/dev/null 2>&1
 adbq shell settings put secure accessibility_enabled 1 >/dev/null 2>&1
 
-i=0
+# Whether the reader is up is asked of the reader, not of the log. The first version of this check
+# waited for the line "core: accessibility service connected", and that line is not the same thing
+# as a service that is still bound: one run showed the core ready in 3.4 s and the service unbound
+# and destroyed soon after, with no line saying so, and the check called it a timeout. So the app
+# is asked for a tree - the same dump the device checks use - and a tree that is not "the service
+# is not connected" is the reader answering.
 CONNECTED=0
-while [ "$i" -lt 90 ]; do
-	if adbq logcat -d 2>/dev/null | grep -q 'core: accessibility service connected'; then
-		CONNECTED=1
-		break
-	fi
-	i=$((i + 1))
+i=0
+while [ "$i" -lt 40 ]; do
+	adbq logcat -c >/dev/null 2>&1 || true
+	adbq shell am broadcast -a com.irondonkey.nvidiator.DUMP -p "$PKG" >/dev/null 2>&1
 	sleep 2
+	TREE=$(adbq logcat -d -s NvidiatorA11y 2>/dev/null | tr -d '\r')
+	case "$TREE" in
+		*A11Y*"service is not connected"*) : ;;
+		*A11Y*) CONNECTED=1; break ;;
+	esac
+	i=$((i + 1))
 done
 if [ "$CONNECTED" = "1" ]; then
-	ok "the reader connected: the app logged 'core: accessibility service connected'"
+	ok "the reader answered: asked for a tree through the service, it came back with $(printf '%s' "$TREE" | head -1 | cut -c1-60)"
 else
-	no "the reader did not connect within 180 s of the service being switched on"
+	no "the reader never answered a dump: the service was switched on and asked for a tree 40 times over about two minutes"
 	echo "--- what the app said instead:"
 	adbq logcat -d 2>/dev/null | grep -i 'nvidiator\|AndroidRuntime\|FATAL' | tail -30
 fi
