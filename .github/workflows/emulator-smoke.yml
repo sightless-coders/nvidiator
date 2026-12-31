@@ -1,0 +1,223 @@
+# The emulator lane, on its own: build the debug APK, install it on an emulator, open it, and prove
+# the reader comes up.
+#
+# Why a lane of its own rather than the install job in android.yml: that job files a real report
+# through the app and registers the CI device with the tracker, which needs the reporting key and
+# leaves a ticket in the project's group. This one files nothing, registers nothing, needs no
+# secret, and cannot publish: it exists to answer one question on a fork, which is whether the
+# build installs and the accessibility service connects. tools/emulator-smoke-check.sh says exactly
+# what it proves and what it does not.
+#
+# The build steps are the ones from android.yml, minus everything about channels, keystores,
+# publishing and the reporting key. They are copied rather than shared because android.yml is not a
+# reusable workflow, and turning it into one would change the release path; the pins below are the
+# same values, and a change to one should be made in both.
+name: Emulator smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tools/emulator-smoke-check.sh'
+      - '.github/workflows/emulator-smoke.yml'
+
+permissions:
+  contents: read
+
+env:
+  # The same pins as android.yml, deliberately: an emulator run against a differently built APK
+  # would not be measuring what the real workflow builds.
+  ESPEAK_TAG: "1.52.0"
+  LOUIS_TAG: "3.40.0"
+  NDK_VERSION: "27.2.12479018"
+  JAVA_VERSION: "21"
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  apk:
+    name: Build the debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # Chaquopy looks for the build interpreter itself; naming it in local.properties removes the
+      # search, which is what android.yml does and for the same reason.
+      - name: Point Chaquopy at the build interpreter
+        run: |
+          PY="${{ steps.python.outputs.python-path }}"
+          test -x "$PY" || { echo "::error::setup-python reported no interpreter at '$PY'"; exit 1; }
+          echo "Using build Python: $PY ($("$PY" --version))"
+          printf 'python.build=%s\n' "$PY" > local.properties
+
+      - name: Install the NDK, cmake and the platform the app compiles against
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::No Android SDK on this runner: ANDROID_SDK_ROOT and ANDROID_HOME are both unset or missing."
+            exit 1
+          fi
+          SDKM="$(command -v sdkmanager || true)"
+          if [ -z "$SDKM" ]; then
+            for c in "$SDK"/cmdline-tools/*/bin/sdkmanager "$SDK"/tools/bin/sdkmanager; do
+              if [ -x "$c" ]; then SDKM="$c"; break; fi
+            done
+          fi
+          [ -n "$SDKM" ] || { echo "::error::No sdkmanager under $SDK."; exit 1; }
+          yes | "$SDKM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+          "$SDKM" --sdk_root="$SDK" --install \
+            "platforms;android-36" \
+            "platform-tools" \
+            "cmake;3.22.1" \
+            "ndk;${NDK_VERSION}"
+          "$SDKM" --sdk_root="$SDK" --install "build-tools;36.0.0" \
+            || echo "::warning::build-tools 36.0.0 was not installed; the runner's own build-tools will be used."
+          test -f "$SDK/ndk/${NDK_VERSION}/build/cmake/android.toolchain.cmake" \
+            || { echo "::error::NDK ${NDK_VERSION} did not install."; exit 1; }
+          echo "ANDROID_NDK_HOME=$SDK/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Restore the eSpeak build
+        id: espeak-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/main/jniLibs
+            src/main/assets/espeak-ng-data.zip
+          key: espeak-${{ env.ESPEAK_TAG }}-ndk-${{ env.NDK_VERSION }}-${{ hashFiles('tools/build_espeak_android.sh') }}
+
+      - name: Build eSpeak NG for arm64-v8a and x86_64
+        if: steps.espeak-cache.outputs.cache-hit != 'true'
+        run: |
+          sh tools/build_espeak_android.sh
+          test -f src/main/assets/espeak-ng-data.zip \
+            || { echo "::error::no eSpeak voice data: the APK would be mute"; exit 1; }
+          for abi in arm64-v8a x86_64; do
+            test -f "src/main/jniLibs/$abi/libespeak-ng.so" \
+              || { echo "::error::no $abi eSpeak library"; exit 1; }
+          done
+
+      - name: Restore the liblouis build
+        id: louis-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/main/jniLibs
+            src/main/assets/liblouis-tables.zip
+            build/liblouis/host/liblouis.so
+          key: liblouis-${{ env.LOUIS_TAG }}-ndk-${{ env.NDK_VERSION }}-${{ hashFiles('tools/build_liblouis_android.sh') }}
+
+      - name: Build liblouis for arm64-v8a and x86_64
+        if: steps.louis-cache.outputs.cache-hit != 'true'
+        run: |
+          sh tools/build_liblouis_android.sh
+          test -f src/main/assets/liblouis-tables.zip \
+            || { echo "::error::no braille tables: the APK would have no braille at all"; exit 1; }
+          for abi in arm64-v8a x86_64; do
+            test -f "src/main/jniLibs/$abi/liblouis.so" \
+              || { echo "::error::no $abi liblouis library"; exit 1; }
+          done
+
+      - name: Check the liblouis pieces are really there
+        run: |
+          missing=""
+          [ -f src/main/assets/liblouis-tables.zip ] || missing="$missing liblouis-tables.zip"
+          for abi in arm64-v8a x86_64; do
+            [ -f "src/main/jniLibs/$abi/liblouis.so" ] || missing="$missing $abi/liblouis.so"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::liblouis is missing:$missing"
+            exit 1
+          fi
+
+      - name: Restore the Gradle caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.chaquopy
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Build the offline add-on catalogue
+        run: python3 tools/build_catalogue_snapshot.py
+
+      # The debug build, which is the variant the smoke check installs: the app's debug-only door
+      # and its report screen exist only there. No reporting key is passed, and none is needed.
+      - name: Build the debug APK
+        run: ./gradlew --no-daemon assembleDebug -PrequireEspeak -PrequireBraille
+
+      - name: Collect the debug APK
+        run: |
+          mkdir -p out
+          find . -path ./out -prune -o -name '*x86_64*debug*.apk' -print | while read -r apk; do
+            cp "$apk" "out/$(basename "$apk")"
+          done
+          count=$(ls out/*.apk 2>/dev/null | wc -l)
+          [ "$count" -eq 1 ] || {
+            echo "::error::expected exactly one x86_64 debug APK from the build, found $count"
+            find . -name '*.apk' | sort | sed 's/^/  /'
+            exit 1
+          }
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nvidiator-emulator-apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  emulator:
+    name: Install, launch and turn the reader on
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nvidiator-emulator-apk
+          path: apks
+
+      # The hosted runners have KVM; without this rule the emulator falls back to software
+      # rendering and takes long enough to time the job out. Same rule as android.yml.
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm after the udev rule, so the emulator would crawl"; exit 1; }
+
+      # google_apis, not the default image: the default has no text-to-speech engine, and the app
+      # turns the reader off fifteen seconds after it connects when nothing can speak. Same choice
+      # and same reason as android.yml.
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: sh tools/emulator-smoke-check.sh
+
+      - name: Keep the log and the screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-smoke-evidence
+          path: |
+            smoke-logcat.txt
+            smoke-screen.png
+          if-no-files-found: warn
