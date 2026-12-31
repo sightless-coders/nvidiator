@@ -7,6 +7,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity android:name=".DebugTrampoline" android:exported="true" />
+        <!-- The device check for the not-important-views flag opens this screen by intent. It
+             carries one view the app marks as not important to accessibility, and exists only in
+             the debug variant: the release build has no such screen. -->
+        <activity android:name=".NotImportantProbeActivity" android:exported="true" />
         <!-- The device checks read the accessibility tree through this. A receiver has no window
              and no task, so there is nothing to be top-most and nothing to be ignored. -->
         <receiver android:name=".A11yDumpReceiver" android:exported="true">
