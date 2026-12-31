@@ -47,40 +47,37 @@ COUNT=$(find apks -type f -name '*x86_64*debug*.apk' | wc -l)
 	exit 1
 }
 APK=$(find apks -type f -name '*x86_64*debug*.apk')
-adbq install -r "$APK" >/dev/null 2>&1 || true
+# Installed only when it is not already there. Reinstalling kills the process the accessibility
+# service is bound to, and the lane runs the smoke check first, which has just installed it: an
+# install here cost one run its reader, and the dump that followed had no service behind it.
+if adbq shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+	echo "Already installed, so it is left alone: $PKG"
+else
+	adbq install -r "$APK" >/dev/null 2>&1 || true
+fi
 adbq shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG" \
 	|| { echo "::error::the app is not installed, so nothing here can be about the flag"; exit 1; }
 
-# The reader has to be on, and it has to be on for THIS install.
-#
-# The first version of this check set the two settings, then waited for the app's
-# "core: accessibility service connected" line without clearing the log first, and it matched the
-# line the smoke check had left minutes earlier. It then dumped a screen with no service behind it
-# and reported "the control line is missing", which is the check saying it had proved nothing - on
-# a run that was meant to be the before-picture of the flag. So: clear the log, toggle the service
-# off and on so the install's process really binds, and read the connection from a log that starts
-# empty.
-adbq shell am force-stop "$PKG" >/dev/null 2>&1
-adbq shell settings put secure enabled_accessibility_services "" >/dev/null 2>&1
-adbq shell settings put secure accessibility_enabled 0 >/dev/null 2>&1
-sleep 2
-adbq logcat -c >/dev/null 2>&1 || true
+# The reader has to be on. It is switched on here rather than waited for in the log: the app turns
+# itself off fifteen seconds after connecting when nothing can speak, and a check that waits on a
+# log line then dumps a minute later can arrive after that. The dump itself is the readiness test -
+# if it comes back saying the service is not connected, the service is switched on again and the
+# dump is taken once more, immediately.
 adbq shell settings put secure enabled_accessibility_services "$SELF" >/dev/null 2>&1
 adbq shell settings put secure accessibility_enabled 1 >/dev/null 2>&1
-i=0
-CONNECTED=0
-while [ "$i" -lt 90 ]; do
-	if adbq logcat -d 2>/dev/null | grep -q 'core: accessibility service connected'; then
-		CONNECTED=1
-		break
-	fi
-	i=$((i + 1))
-	sleep 2
-done
-[ "$CONNECTED" = "1" ] || {
-	echo "::error::the reader never connected for this install, so there is no tree to read and this run says nothing about the flag"
-	adbq logcat -d 2>/dev/null | grep -i 'nvidiator' | tail -20
-	exit 1
+
+# One dump, into $1, with the log cleared first so the tree that comes back is this one's.
+dump_now() {
+	adbq logcat -c >/dev/null 2>&1 || true
+	adbq shell am broadcast -a com.irondonkey.nvidiator.DUMP -p "$PKG" >/dev/null 2>&1
+	dump_i=0
+	while [ "$dump_i" -lt 20 ]; do
+		DUMP=$(adbq logcat -d -s NvidiatorA11y 2>/dev/null | tr -d '\r')
+		case "$DUMP" in *A11Y*) return 0 ;; esac
+		dump_i=$((dump_i + 1))
+		sleep 1
+	done
+	return 1
 }
 
 # The probe screen, and proof that it is the window in front before its tree is trusted.
@@ -103,20 +100,30 @@ case "$FRONT" in
 esac
 
 # The dump, through the service, into the log.
-adbq logcat -c >/dev/null 2>&1 || true
-adbq shell am broadcast -a com.irondonkey.nvidiator.DUMP -p "$PKG" >/dev/null 2>&1
-i=0
 DUMP=""
-while [ "$i" -lt 30 ]; do
-	DUMP=$(adbq logcat -d -s NvidiatorA11y 2>/dev/null | tr -d '\r')
-	case "$DUMP" in *A11Y*) break ;; esac
-	i=$((i + 1))
-	sleep 1
-done
-[ -n "$DUMP" ] || { echo "::error::the service produced no tree at all"; exit 1; }
+if ! dump_now; then
+	echo "::error::the service produced no tree at all"
+	exit 1
+fi
 case "$DUMP" in
 	*"service is not connected"*)
-		echo "::error::the service was not connected when the dump was asked for, so this run proves nothing about the flag"
+		echo "The dump says the service is not connected; switching it on again and taking it once more."
+		adbq shell settings put secure enabled_accessibility_services "" >/dev/null 2>&1
+		adbq shell settings put secure accessibility_enabled 0 >/dev/null 2>&1
+		sleep 1
+		adbq shell settings put secure enabled_accessibility_services "$SELF" >/dev/null 2>&1
+		adbq shell settings put secure accessibility_enabled 1 >/dev/null 2>&1
+		sleep 3
+		adbq shell am start -W -n "$PROBE" >/dev/null 2>&1
+		sleep 2
+		if ! dump_now; then
+			echo "::error::the service produced no tree at all, even after switching it on again"
+			exit 1
+		fi ;;
+esac
+case "$DUMP" in
+	*"service is not connected"*)
+		echo "::error::the service was not connected when the dump was asked for, twice, so this run proves nothing about the flag"
 		exit 1 ;;
 esac
 adbq logcat -d > not-important-logcat.txt 2>/dev/null || true
